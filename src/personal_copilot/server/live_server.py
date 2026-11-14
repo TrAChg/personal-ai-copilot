@@ -1,10 +1,9 @@
 """
-Real-Time Live Web Server (`src/personal_copilot/server/live_server.py`)
-Serves:
-1. `GET /` -> React SPA Dashboard (from frontend/dist) or fallback Minimalist HTML
-2. `GET /assets/...` -> Static JS/CSS assets compiled by Vite
-3. `GET /api/data` -> Live JSON payload of all Graph Nodes, Chunks, and Activity Logs
-4. `POST /api/sync` -> Triggers live database re-sync
+Real-Time Live Web Server
+1. `GET /` -> React SPA Dashboard 
+2. `GET /assets/...` -> Static JS/CSS 
+3. `GET /api/data` -> Graph Nodes, Chunks, and Activity Logs
+4. `POST /api/sync` -> Database re-sync
 """
 
 from __future__ import annotations
@@ -77,7 +76,7 @@ class LiveDashboardHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(content)
                 return
 
-        # 4. Root /: Serve React SPA index.html
+        # Root /: Serve React SPA index.html
         if self.path == "/" or self.path.startswith("/index"):
             react_index = FRONTEND_DIST / "index.html"
             if react_index.exists():

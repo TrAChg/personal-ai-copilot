@@ -10,7 +10,7 @@ from personal_copilot.models import KnowledgeChunk
 from personal_copilot.rag.embeddings import compute_normalized_embedding
 
 try:
-    import chromadb  # pyright: ignore[reportMissingImports]
+    import chromadb
     HAS_CHROMADB = True
 except Exception:
     chromadb = None

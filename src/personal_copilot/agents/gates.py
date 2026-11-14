@@ -1,10 +1,9 @@
 """
-Engineering Validation Gates (`src/personal_copilot/agents/gates.py`)
-Enforces strict quality barriers:
-Gate 1: TestSubagent (pytest / assertion verification)
-Gate 2: ReviewSubagent (mypy static typing + documentation)
-Gate 3: WebAuditSubagent (DOM integrity, styling tokens & view state)
-Gatekeeper: GitDeploySubagent (only commits if all required gates pass)
+Validation Gates
+Gate 1: TestSubagent 
+Gate 2: ReviewSubagent 
+Gate 3: WebAuditSubagent 
+Final: GitDeploySubagent 
 """
 
 from __future__ import annotations
@@ -25,7 +24,7 @@ class CodeSubagent:
 
 
 class TestSubagent:
-    """Gatekeeper #1: Unit Tests."""
+    """Gate 1: Tests."""
 
     def evaluate(self, code_payload: dict[str, Any], fail_first_attempt: bool = False) -> dict[str, Any]:
         if fail_first_attempt and not code_payload.get("is_retry", False):
@@ -42,7 +41,7 @@ class TestSubagent:
 
 
 class ReviewSubagent:
-    """Gatekeeper #2: Type Safety, Architecture & Automated Dead Code Elimination."""
+    """Gate 2: Review."""
 
     def evaluate(self, test_passed: bool) -> dict[str, Any]:
         if not test_passed:
@@ -59,7 +58,7 @@ class ReviewSubagent:
 
 
 class GitDeploySubagent:
-    """Final Gatekeeper: Merges and logs only if all gates pass."""
+    """Final Gate: Merges and logs only if all gates pass."""
 
     def deploy_and_log(
         self,

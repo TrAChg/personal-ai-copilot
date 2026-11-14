@@ -1,9 +1,9 @@
 """
-Multi-Agent Copilot Orchestrator (`src/personal_copilot/agents/orchestrator.py`)
+Multi-Agent Copilot Orchestrator 
 Coordinates:
-- Knowledge Vault Recall (ChromaDB + GraphRAG)
-- Governed Engineering Lakehouse SQL
-- Code -> Test -> Review -> Deploy self-healing loop
+- ChromaDB + GraphRAG
+- Lakehouse SQL
+- Code -> Test -> Review -> Deploy loop
 """
 
 from __future__ import annotations
@@ -61,24 +61,21 @@ class MultiAgentCopilotOrchestrator:
         """
         from pathlib import Path
 
-        # Step 1: Draft v1
         draft_v1 = self.coder.execute(task_spec, is_retry=False)
 
-        # Step 2: Test Gate #1
         test_res_1 = self.tester.evaluate(draft_v1, fail_first_attempt=simulate_bug_first)
 
         if not test_res_1["passed"]:
-            # Self-healing retry
             draft_v2 = self.coder.execute(task_spec, is_retry=True)
             test_res_2 = self.tester.evaluate(draft_v2, fail_first_attempt=False)
             active_test = test_res_2
         else:
             active_test = test_res_1
 
-        # Step 3: Review Gate #2
+        # Review Gate
         review_res = self.reviewer.evaluate(active_test["passed"])
 
-        # Step 4: WebAudit Gate #3 (UI/DOM inspection if applicable)
+        # WebAudit Gate 
         audit_res: dict[str, Any] | None = None
         gate3_passed: bool | None = None
         if audit_ui or (html_path is not None) or target_file.endswith(".html"):
@@ -86,7 +83,7 @@ class MultiAgentCopilotOrchestrator:
             audit_res = self.web_auditor.audit_html_file(target_html)
             gate3_passed = audit_res.get("passed", True)
 
-        # Step 5: Final Deploy Gate
+        # Deploy Gate
         deploy_res = self.deployer.deploy_and_log(
             event_id=task_id,
             project_name=project_name,

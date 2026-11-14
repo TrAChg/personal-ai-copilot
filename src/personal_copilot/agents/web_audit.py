@@ -1,10 +1,6 @@
 """
-Generic Web & UI Audit Subagent (`src/personal_copilot/agents/web_audit.py`)
-Modular, project-agnostic Gatekeeper for inspecting any web interface (HTML/CSS/JS/React/Vue):
-- Auto-discovers views and hash routes from the DOM/bundle or accepts custom view definitions.
-- Captures high-resolution visual PNG snapshots via headless Chrome or Edge.
-- Probes dynamic live servers or falls back gracefully to local file:// URI.
-- Supports optional project-specific DOM container assertions and design token verifications.
+Generic Web & UI Audit Subagent 
+Modular any web interface (HTML/CSS/JS/React/Vue)
 """
 
 from __future__ import annotations
@@ -49,7 +45,6 @@ class WebAuditSubagent:
 
         content = html_path.read_text(encoding="utf-8")
 
-        # Infer project name dynamically if not explicitly provided
         proj_name = project_name
         if not proj_name:
             parts = html_path.resolve().parts
@@ -60,7 +55,7 @@ class WebAuditSubagent:
             if not proj_name:
                 proj_name = html_path.stem
 
-        # Include bundled assets (JS/CSS) if present in parent or adjacent assets directory
+        # JS/CSS if present in parent or adjacent assets directory
         bundle_text = content
         assets_dir = html_path.parent / "assets"
         if assets_dir.exists():
@@ -73,18 +68,18 @@ class WebAuditSubagent:
         issues: list[str] = []
         checks_passed: list[str] = []
 
-        # 1. Generic DOM Health Check
+        # DOM Health Check
         if not content.strip():
             issues.append("Critical: HTML file is completely empty")
         elif "<body" in content.lower():
             checks_passed.append("Valid HTML5 document structure with <body> present")
 
-        # Check for mount roots (React, Vue, or static main)
+        # React, Vue, or static main
         has_mount_root = any(k in bundle_text for k in ['id="root"', 'id="app"', '<main', 'class="container"'])
         if has_mount_root:
             checks_passed.append("Application mount container (<main>, #root, or #app) present")
 
-        # 2. Design Token Verification (Optional - only verified if provided)
+        # Design Token Verification
         if design_tokens:
             for token_name, token_val in design_tokens.items():
                 if token_val in bundle_text:
@@ -92,7 +87,7 @@ class WebAuditSubagent:
                 else:
                     issues.append(f"Warning: Design token '{token_name}: {token_val}' not detected in styles")
 
-        # 3. DOM Container Checks (Optional - verified if provided)
+        # DOM Container Checks
         if required_containers:
             for elem_id, label in required_containers:
                 if f'id="{elem_id}"' in bundle_text or f"id='{elem_id}'" in bundle_text or f'"{elem_id}"' in bundle_text:
@@ -100,7 +95,7 @@ class WebAuditSubagent:
                 else:
                     issues.append(f"Critical DOM container missing: #{elem_id} ({label})")
 
-        # 4. Optional Data Layer Verification (via callback if provided)
+        # Optional Data Layer Verification
         payload_stats: dict[str, Any] = {}
         if data_verifier and callable(data_verifier):
             try:
@@ -109,14 +104,14 @@ class WebAuditSubagent:
             except Exception as e:
                 issues.append(f"Data layer verifier reported error: {e}")
 
-        # 5. Table / Container Scroll styling check (if tables exist)
+        # Table / Container Scroll styling check
         if "<table" in bundle_text or "table" in bundle_text.lower():
             if any(k in bundle_text for k in ["overflow-y: auto", "overflow-y:auto", "overflow-x:auto", "overflow-x: auto", "overflow-auto"]):
                 checks_passed.append("Scrollable container wrapper verified for tabular views")
 
         passed = len([i for i in issues if "Critical" in i]) == 0
 
-        # 6. Capture Visual Screenshots dynamically
+        # Capture Visual Screenshots dynamically
         snapshots_captured = self.capture_all_view_snapshots(
             html_path=html_path,
             views=views,
@@ -150,7 +145,6 @@ class WebAuditSubagent:
         # Primary overview view
         views.append((f"{stem}_overview.png", ""))
 
-        # Discover hash routes from anchors, buttons, or window.location.hash
         discovered_hashes: set[str] = set()
 
         for match in re.findall(r'href=["\']#([a-zA-Z0-9_-]+)["\']', bundle_text):
@@ -215,7 +209,6 @@ class WebAuditSubagent:
     ) -> Path | None:
         """
         Captures a real visual PNG screenshot of the interface using headless Chrome or Edge.
-        Targets live server URL if active, with graceful fallback to local file:// URI.
         Saved in `data/snapshots/{subfolder}/`.
         """
         folder_name = subfolder or html_path.stem

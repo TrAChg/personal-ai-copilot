@@ -1,7 +1,5 @@
 """
-Data Extractor Service (`src/personal_copilot/lakehouse/data_extractor.py`)
-Queries Lakehouse SQLite, ChromaDB, and Knowledge Vault to build the live JSON payload
-consumed by the React SPA and REST API endpoints.
+Data Extractor Service
 """
 
 from __future__ import annotations
@@ -18,8 +16,6 @@ from personal_copilot.config import CHROMA_DIR, DOCUMENTS_DIR, LAKEHOUSE_DB_PATH
 def check_and_auto_sync_documents() -> bool:
     """
     Zero-command auto-sync watcher:
-    Compares the files in `data/documents/` against the knowledge vault timestamp.
-    If a new folder or modified file is detected, automatically executes `run_daily_knowledge_dag()`.
     """
     if not DOCUMENTS_DIR.exists():
         return False

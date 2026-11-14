@@ -38,7 +38,6 @@ class PersonalStructuredLakehouse:
                         status TEXT NOT NULL
                     )
                 """)
-                # Explicitly drop conversation_sessions if it still lingers
                 conn.execute("DROP TABLE IF EXISTS conversation_sessions")
         finally:
             conn.close()

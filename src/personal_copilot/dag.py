@@ -1,10 +1,9 @@
 """
-Daily Automated DAG Pipeline (`src/personal_copilot/dag.py`)
-Scans STRICTLY within `c:\\Users\\TC\\AI_Engineer` (no external folders, no course homework bloat).
+DAG Pipeline
 Extracts:
-1. Git commits and code changes across AI_Engineer projects
+1. Git commits and code changes
 2. Verified technical engineering logs into SQLite Lakehouse
-3. Updates ChromaDB HNSW vector index and regenerates the live viewer
+3. Updates ChromaDB
 """
 
 from __future__ import annotations
@@ -26,7 +25,6 @@ def get_ai_engineer_recent_commits(max_commits: int = 5) -> list[dict[str, str]]
     """
     commits: list[dict[str, str]] = []
     if not (AI_ENGINEER_ROOT / ".git").exists():
-        # Check subprojects in Project/
         proj_dir = AI_ENGINEER_ROOT / "Project"
         if proj_dir.exists():
             for p in proj_dir.iterdir():
@@ -148,11 +146,8 @@ def scan_and_ingest_documents(
     lakehouse: PersonalStructuredLakehouse,
 ) -> list[str]:
     """
-    Recursively scans `data/documents/` and subfolders for markdown (.md) or text (.txt) files.
     - Automatically detects file size and applies heading-aware section splitting for large files.
     - Small files (< 3.5 KB) remain 1 chunk; large files (up to 2MB+) are split into semantic section chunks.
-    - Each section is independently vectorized into ChromaDB (0% truncation) and linked in GraphRAG.
-    - For multi-section documents (>= 3 sections), automatically generates a RAPTOR Level 1 synthesis!
     """
     if not DOCUMENTS_DIR.exists():
         DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -198,13 +193,12 @@ def scan_and_ingest_documents(
             cat_node = category
             doc_node = f"{category}_{clean_stem}" if has_subfolder else clean_stem
 
-            # Apply semantic heading-aware section splitting (max 3500 chars per chunk ~ 700 tokens)
+            # max 3500 chars per chunk ~ 700 tokens
             sections = split_markdown_into_sections(content, max_chunk_chars=3500)
 
             section_chunk_ids: list[str] = []
 
             if len(sections) == 1:
-                # Formula: <file_stem>_DOC01
                 chunk_id = f"{clean_stem.lower()}_DOC01"
                 l1_parent = f"RAPTOR-L1-{category.upper()}"
                 existing = next((c for c in rag.chunks if c.chunk_id == chunk_id), None)
@@ -234,7 +228,6 @@ def scan_and_ingest_documents(
                 l1_parent = f"RAPTOR-L1-{category.upper()}"
 
                 for idx, (sec_title, sec_content) in enumerate(sections, start=1):
-                    # Formula: <file_stem>_SEC01
                     sec_chunk_id = f"{clean_stem.lower()}_SEC{idx:02d}"
                     existing = next((c for c in rag.chunks if c.chunk_id == sec_chunk_id), None)
                     if existing and existing.content == sec_content:
@@ -288,18 +281,6 @@ def scan_and_ingest_documents(
 def synthesize_raptor_hierarchical_tree(rag: PersonalKnowledgeRAG) -> dict[str, Any]:
     """
     100% Automated RAPTOR multi-scale tree synthesis (L0 -> L1 -> L2):
-    1. Collects all Level 0 leaf chunks and groups them strictly by category (folder).
-    2. Ensures every leaf chunk points to raptor_parent_l1 = f"RAPTOR-L1-{category.upper()}"
-       and raptor_parent_l2 = "RAPTOR-L2-GLOBAL-ROOT".
-    3. For every category:
-       - If RAPTOR-L1-{CATEGORY} exists: preserves its high-quality synthesis and updates child_count.
-       - If RAPTOR-L1-{CATEGORY} is missing (e.g., brand-new folder created):
-         automatically synthesizes a 1-sentence domain synthesis from constituent leaf notes!
-    4. For Level 2 Global Root:
-       - Ensures RAPTOR-L2-GLOBAL-ROOT exists, named 'Architectural Knowledge Tree'.
-       - Updates child_count to reflect active L1 clusters.
-       - Updates 1-sentence roll-up summary to encompass all active engineering domains.
-    5. Persists the unified tree to knowledge_vault.json.
     """
     leaves_by_cat: dict[str, list[KnowledgeChunk]] = {}
     for c in rag.chunks:
@@ -309,7 +290,7 @@ def synthesize_raptor_hierarchical_tree(rag: PersonalKnowledgeRAG) -> dict[str, 
     active_l1_ids: set[str] = set()
     today_iso = datetime.date.today().isoformat()
 
-    # 1. Update or create Level 1 clusters
+    # Update or create Level 1 clusters
     for cat, leaves in leaves_by_cat.items():
         clean_cat = re.sub(r"[^A-Za-z0-9_-]", "_", cat).upper()
         l1_id = f"RAPTOR-L1-{clean_cat}"
@@ -351,13 +332,13 @@ def synthesize_raptor_hierarchical_tree(rag: PersonalKnowledgeRAG) -> dict[str, 
             )
             rag.chunks.append(new_l1)
 
-    # 2. Prune obsolete L1 clusters with 0 leaves
+    # Prune obsolete L1 clusters with 0 leaves
     rag.chunks = [
         c for c in rag.chunks
         if not (c.raptor_level == 1 and c.chunk_id not in active_l1_ids)
     ]
 
-    # 3. Update or create Level 2 Global Root
+    # Update or create Level 2 Global Root
     l2_root = next((c for c in rag.chunks if c.raptor_level == 2), None)
     active_domains = sorted([c.category.replace("_", " ").title() for c in rag.chunks if c.raptor_level == 1])
     domain_list_str = ", ".join(active_domains)
@@ -423,10 +404,10 @@ def run_daily_knowledge_dag() -> dict[str, Any]:
         )
         ingested_events.append(evt_id)
 
-    # 3. Automatically synthesize and balance the RAPTOR hierarchical tree (L0 -> L1 -> L2)
+    # Automatically synthesize and balance the RAPTOR hierarchical tree (L0 -> L1 -> L2)
     raptor_stats = synthesize_raptor_hierarchical_tree(rag)
 
-    # 4. Save to vault and re-sync vector store indices
+    # Save to vault and re-sync vector store indices
     rag._save_to_disk()
     rag._rebuild_indices()
 
