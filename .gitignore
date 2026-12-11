@@ -9,11 +9,28 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 
+# Coverage, logs & scratch venvs
+.coverage
+coverage.xml
+htmlcov/
+.venv-*/
+*.log
+
 # Virtual environment
 .venv/
 env/
 venv/
 ENV/
+
+# Mutable runtime data (keep only .gitkeep)
+data/*
+!data/.gitkeep
+
+# Compiled frontend & Python build outputs
+frontend/dist/
+dist/
+build/
+*.egg-info/
 
 # Node.js dependencies
 frontend/node_modules/
@@ -34,4 +51,3 @@ npm-debug.log*
 *.swo
 .DS_Store
 Thumbs.db
-

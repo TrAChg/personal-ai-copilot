@@ -1,25 +1,47 @@
-"""
-Generic Web & UI Audit Subagent 
-Modular any web interface (HTML/CSS/JS/React/Vue)
-"""
+"""Generic Web & UI Audit Subagent for HTML/CSS/JS/React/Vue interfaces."""
 
 from __future__ import annotations
 
-import json
-import os
+import contextlib
 import re
+import shutil
 import subprocess
+import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from personal_copilot.config import SNAPSHOTS_DIR
+from personal_copilot.config import get_browser_bin, get_snapshots_dir
+
+
+def _resolve_browser_executable() -> Path | None:
+    configured = get_browser_bin()
+    if configured is not None and configured.exists():
+        return configured
+
+    for binary in ("chromium", "chromium-browser", "google-chrome", "chrome", "msedge"):
+        found = shutil.which(binary)
+        if found:
+            return Path(found)
+
+    fallback_candidates = [
+        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    ]
+    return next((p for p in fallback_candidates if p.exists()), None)
 
 
 class WebAuditSubagent:
-    """Project-Agnostic Gatekeeper & Inspector Subagent for Web Interfaces and UI Views."""
+    """Project-agnostic gatekeeper & inspector subagent for web interfaces and UI views."""
 
-    def __init__(self, name: str = "WebAuditSubagent") -> None:
+    def __init__(
+        self,
+        name: str = "WebAuditSubagent",
+        snapshots_dir: Path | None = None,
+    ) -> None:
         self.name = name
+        self.snapshots_dir = snapshots_dir
 
     def audit_html_file(
         self,
@@ -31,10 +53,7 @@ class WebAuditSubagent:
         live_server_url: str | None = None,
         data_verifier: Callable[[], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """
-        Audits an HTML file for DOM integrity, design system conformance, and state readiness.
-        Fully generic across any project in AI_Engineer.
-        """
+        """Audit an HTML file for DOM integrity, design tokens, and optional data readiness."""
         if not html_path.exists():
             return {
                 "gate": "WebAudit (UI Gate)",
@@ -55,47 +74,47 @@ class WebAuditSubagent:
             if not proj_name:
                 proj_name = html_path.stem
 
-        # JS/CSS if present in parent or adjacent assets directory
         bundle_text = content
         assets_dir = html_path.parent / "assets"
         if assets_dir.exists():
             for asset in assets_dir.glob("*.*"):
-                try:
+                with contextlib.suppress(Exception):
                     bundle_text += "\n" + asset.read_text(encoding="utf-8")
-                except Exception:
-                    pass
 
         issues: list[str] = []
         checks_passed: list[str] = []
 
-        # DOM Health Check
         if not content.strip():
             issues.append("Critical: HTML file is completely empty")
         elif "<body" in content.lower():
             checks_passed.append("Valid HTML5 document structure with <body> present")
 
-        # React, Vue, or static main
-        has_mount_root = any(k in bundle_text for k in ['id="root"', 'id="app"', '<main', 'class="container"'])
+        has_mount_root = any(
+            k in bundle_text for k in ['id="root"', 'id="app"', "<main", 'class="container"']
+        )
         if has_mount_root:
             checks_passed.append("Application mount container (<main>, #root, or #app) present")
 
-        # Design Token Verification
         if design_tokens:
             for token_name, token_val in design_tokens.items():
                 if token_val in bundle_text:
                     checks_passed.append(f"Design token [{token_name}: {token_val}] verified")
                 else:
-                    issues.append(f"Warning: Design token '{token_name}: {token_val}' not detected in styles")
+                    issues.append(
+                        f"Warning: Design token '{token_name}: {token_val}' not detected in styles"
+                    )
 
-        # DOM Container Checks
         if required_containers:
             for elem_id, label in required_containers:
-                if f'id="{elem_id}"' in bundle_text or f"id='{elem_id}'" in bundle_text or f'"{elem_id}"' in bundle_text:
+                if (
+                    f'id="{elem_id}"' in bundle_text
+                    or f"id='{elem_id}'" in bundle_text
+                    or f'"{elem_id}"' in bundle_text
+                ):
                     checks_passed.append(f"DOM Container [{elem_id}] ({label}) present")
                 else:
                     issues.append(f"Critical DOM container missing: #{elem_id} ({label})")
 
-        # Optional Data Layer Verification
         payload_stats: dict[str, Any] = {}
         if data_verifier and callable(data_verifier):
             try:
@@ -104,23 +123,28 @@ class WebAuditSubagent:
             except Exception as e:
                 issues.append(f"Data layer verifier reported error: {e}")
 
-        # Table / Container Scroll styling check
-        if "<table" in bundle_text or "table" in bundle_text.lower():
-            if any(k in bundle_text for k in ["overflow-y: auto", "overflow-y:auto", "overflow-x:auto", "overflow-x: auto", "overflow-auto"]):
-                checks_passed.append("Scrollable container wrapper verified for tabular views")
+        scroll_markers = [
+            "overflow-y: auto",
+            "overflow-y:auto",
+            "overflow-x:auto",
+            "overflow-x: auto",
+            "overflow-auto",
+        ]
+        if ("<table" in bundle_text or "table" in bundle_text.lower()) and any(
+            k in bundle_text for k in scroll_markers
+        ):
+            checks_passed.append("Scrollable container wrapper verified for tabular views")
 
         passed = len([i for i in issues if "Critical" in i]) == 0
 
-        # Capture Visual Screenshots dynamically
         snapshots_captured = self.capture_all_view_snapshots(
             html_path=html_path,
             views=views,
             subfolder=proj_name,
             live_server_url=live_server_url,
         )
-        if snapshots_captured:
-            for s in snapshots_captured:
-                checks_passed.append(f"Visual UI snapshot captured: {s.name}")
+        for s in snapshots_captured:
+            checks_passed.append(f"Visual UI snapshot captured: {s.name}")
 
         return {
             "gate": "WebAudit (UI Gate)",
@@ -134,15 +158,14 @@ class WebAuditSubagent:
             "state_snapshot": payload_stats,
         }
 
-    def discover_views_from_bundle(self, html_path: Path, bundle_text: str) -> list[tuple[str, str]]:
-        """
-        Dynamically discovers tab routes and hash anchors from the HTML or JS bundle.
-        Falls back to a single primary overview snapshot if no tabs exist.
-        """
+    def discover_views_from_bundle(
+        self,
+        html_path: Path,
+        bundle_text: str,
+    ) -> list[tuple[str, str]]:
+        """Discover tab routes and hash anchors from HTML or JS bundle."""
         views: list[tuple[str, str]] = []
         stem = html_path.stem
-
-        # Primary overview view
         views.append((f"{stem}_overview.png", ""))
 
         discovered_hashes: set[str] = set()
@@ -151,7 +174,10 @@ class WebAuditSubagent:
             if match and len(match) > 1:
                 discovered_hashes.add(match)
 
-        for match in re.findall(r'window\.location\.hash\s*=\s*["\']#?([a-zA-Z0-9_-]+)["\']', bundle_text):
+        for match in re.findall(
+            r'window\.location\.hash\s*=\s*["\']#?([a-zA-Z0-9_-]+)["\']',
+            bundle_text,
+        ):
             if match and len(match) > 1:
                 discovered_hashes.add(match)
 
@@ -171,19 +197,14 @@ class WebAuditSubagent:
         subfolder: str | None = None,
         live_server_url: str | None = None,
     ) -> list[Path]:
-        """
-        Captures visual screenshots for all views (dynamically discovered or explicitly configured).
-        Works seamlessly for ANY web project.
-        """
+        """Capture visual screenshots for all configured or discovered views."""
         if views is None:
             content = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
             assets_dir = html_path.parent / "assets"
             if assets_dir.exists():
                 for asset in assets_dir.glob("*.js"):
-                    try:
+                    with contextlib.suppress(Exception):
                         content += "\n" + asset.read_text(encoding="utf-8")
-                    except Exception:
-                        pass
             views = self.discover_views_from_bundle(html_path, content)
 
         results: list[Path] = []
@@ -207,32 +228,25 @@ class WebAuditSubagent:
         subfolder: str | None = None,
         live_server_url: str | None = None,
     ) -> Path | None:
-        """
-        Captures a real visual PNG screenshot of the interface using headless Chrome or Edge.
-        Saved in `data/snapshots/{subfolder}/`.
-        """
+        """Capture a headless browser PNG screenshot into snapshots directory."""
+        snapshots_dir = (
+            self.snapshots_dir if self.snapshots_dir is not None else get_snapshots_dir()
+        )
         folder_name = subfolder or html_path.stem
-        target_dir = SNAPSHOTS_DIR / folder_name if folder_name else SNAPSHOTS_DIR
+        target_dir = snapshots_dir / folder_name if folder_name else snapshots_dir
         target_dir.mkdir(parents=True, exist_ok=True)
         out_filename = output_name or f"{html_path.stem}_snapshot.png"
         out_path = target_dir / out_filename
 
-        candidates = [
-            Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-            Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-            Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-        ]
-        browser_exe = next((p for p in candidates if p.exists()), None)
+        browser_exe = _resolve_browser_executable()
         if not browser_exe:
             return None
 
-        # Resolve target URL: use live server URL if specified and reachable, otherwise fall back to local file URI
         target_url: str | None = None
         if live_server_url:
-            import urllib.request
             try:
-                urllib.request.urlopen(live_server_url, timeout=0.8)
-                target_url = live_server_url.rstrip("/") + hash_suffix
+                with urllib.request.urlopen(live_server_url, timeout=0.8):
+                    target_url = live_server_url.rstrip("/") + hash_suffix
             except Exception:
                 pass
 
@@ -249,7 +263,7 @@ class WebAuditSubagent:
                 f"--screenshot={out_path}",
                 target_url,
             ]
-            subprocess.run(cmd, capture_output=True, timeout=12)
+            subprocess.run(cmd, capture_output=True, timeout=12, check=False)
             if out_path.exists() and out_path.stat().st_size > 0:
                 return out_path
         except Exception:
@@ -261,12 +275,13 @@ class WebAuditSubagent:
         component_name: str,
         state_dict: dict[str, Any],
     ) -> dict[str, Any]:
-        """
-        Captures and summarizes a component/function view state for debugging and lakehouse logging.
-        """
+        """Summarize component state for debugging and lakehouse logging."""
         return {
             "subagent": self.name,
             "component": component_name,
             "state_keys": list(state_dict.keys()),
-            "summary": {k: len(v) if isinstance(v, (list, dict)) else str(v)[:80] for k, v in state_dict.items()},
+            "summary": {
+                k: len(v) if isinstance(v, (list, dict)) else str(v)[:80]
+                for k, v in state_dict.items()
+            },
         }

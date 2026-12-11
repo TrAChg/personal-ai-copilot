@@ -25,7 +25,7 @@ A production-grade, enterprise-architected Second Brain combining **ChromaDB HNS
    - **Project Snapshots Explorer**: Visual regression and UI verification screenshots organized by individual project folders.
 
 2. **Automated Semantic Heading-Aware Chunking**:
-   - `dag.py` scans `data/documents/` and intelligently splits large Markdown files (up to 2 MB+) by heading boundaries (`#`, `##`, `###`) to ensure **0% truncation** in ChromaDB.
+   - `dag.py` scans `data/documents/` (or `COPILOT_DATA_DIR/documents/`, bootstrapped from `seed/documents/`) and intelligently splits large Markdown files (up to 2 MB+) by heading boundaries (`#`, `##`, `###`) to ensure **0% truncation** in ChromaDB.
    - Automatically synthesizes Level-1 RAPTOR summary nodes for multi-section documents.
 
 3. **Governed Lakehouse Engine**:
@@ -37,69 +37,90 @@ A production-grade, enterprise-architected Second Brain combining **ChromaDB HNS
 
 ```text
 personal-ai-copilot/
-├── pyproject.toml                         # Python package specification (uv / pip)
+├── pyproject.toml                         # Python package & CLI entrypoints (copilot, copilot-log, copilot-mcp)
 ├── README.md                              # System architecture and user guide
-├── .gitignore                             # Git exclusion rules
-├── log_activity.py                        # Fast CLI logger & DAG synchronizer
-├── run_copilot.py                         # Runtime recall & governed SQL CLI
-├── data/
-│   ├── chroma_db/                         # Persistent ChromaDB HNSW Cosine Index (128-D)
-│   ├── documents/                         # Ingestion inbox for custom Markdown notes
-│   ├── snapshots/                         # Project-separated visual test screenshots
-│   │   └── personal_copilot/
-│   ├── knowledge_vault.json               # GraphRAG adjacency network & technical chunks
-│   └── second_brain_lakehouse.db          # SQLite Lakehouse (engineering_activity_logs)
+├── .env.example                           # Authoritative environment variable reference (COPILOT_*)
+├── .gitignore                             # Excludes mutable data/*, frontend/dist/, and caches
+├── log_activity.py                        # Backwards-compatible wrapper for copilot-log
+├── run_copilot.py                         # Backwards-compatible wrapper for copilot
+├── seed/                                  # Immutable starter seed data (bundled in wheel)
+│   ├── documents/                         # Starter Markdown knowledge notes
+│   └── sample_activities.json             # Starter lakehouse activity records
+├── data/                                  # Gitignored mutable runtime directory (initialized on demand)
+│   └── .gitkeep                           # Populated at runtime with documents/, chroma_db/, snapshots/, vault & SQLite DB
 ├── frontend/                              # Reactive Vite + React + Tailwind SPA
-│   ├── src/
-│   │   ├── components/                    # ActivitiesTable, ChunksTable, RaptorTreeViewer, SnapshotsModal
-│   │   ├── hooks/                         # useLakehouseData (REST polling & state)
-│   │   └── types/                         # TypeScript interfaces
-│   └── dist/                              # Production compiled bundle served by live server
-└── src/
-    └── personal_copilot/
-        ├── config.py                      # Deterministic paths and constants
-        ├── models.py                      # Strongly-typed dataclasses
-        ├── dag.py                         # Automated DAG scanner & semantic heading chunker
-        ├── rag/                           # ChromaDB vector store, GraphRAG, and Hybrid RRF engine
-        ├── lakehouse/                     # Governed SQL & activity store
-        ├── agents/                        # Autonomous gatekeeper & WebAuditSubagent
-        └── server/                        # Live HTTP server & MCP server
+│   └── src/
+│       ├── components/                    # ActivitiesTable, ChunksTable, RaptorTreeViewer, SnapshotsModal
+│       ├── hooks/                         # useLakehouseData (REST polling & state)
+│       └── types/                         # TypeScript interfaces
+├── src/
+│   └── personal_copilot/
+│       ├── config.py                      # Cross-platform env configuration & idempotent bootstrap_data_dir()
+│       ├── cli.py                         # Main CLI (copilot: init, serve, --demo, --audit-web, --recall, --sql)
+│       ├── log_cli.py                     # Activity & note logger CLI (copilot-log: note, bugfix, sync)
+│       ├── models.py                      # Strongly-typed dataclasses
+│       ├── dag.py                         # Automated DAG scanner, optional git sync, & heading chunker
+│       ├── rag/                           # ChromaDB vector store, GraphRAG, and Hybrid RRF engine
+│       ├── lakehouse/                     # Governed SQL & activity store
+│       ├── agents/                        # Autonomous gatekeeper & WebAuditSubagent
+│       └── server/                        # Live HTTP server & stdio MCP server (copilot-mcp)
+└── tests/                                 # Pytest suite (config, bootstrap, server security, CLI)
 ```
 
 ---
 
 ## 3. Quick-Start Guide
 
-### A. Launch the Live React Dashboard
-```powershell
-# Start the live web server (serves React SPA on http://localhost:8765)
-python run_copilot.py --serve
+### A. Install, Configure & Build the Frontend
+
+Install the Python package (which registers the `copilot`, `copilot-log`, and `copilot-mcp` CLIs; `python run_copilot.py` and `python log_activity.py` remain available as backwards-compatible wrappers) and compile the React SPA:
+
+```bash
+# Install Python package and dev dependencies
+uv sync
+
+# Build the React SPA (frontend/dist/ is gitignored)
+cd frontend && npm install && npm run build && cd ..
+
+# Initialize COPILOT_DATA_DIR with starter seed data (use --no-seed for an empty workspace)
+copilot init
 ```
-Open **http://localhost:8765** in your browser.
 
-### B. Run Multi-Subagent Demo & WebAudit
-```powershell
-# Run the 5-stage gatekeeper demo (Code -> Test -> Review -> WebAudit -> GitDeploy)
-python run_copilot.py --demo
+All runtime paths, server binding, CORS allowlist, and optional Git scanning are configured via `COPILOT_*` environment variables documented in [`.env.example`](.env.example). Variables are read directly from the process environment (`.env` files are not auto-loaded — export them in your shell or run with `uv run --env-file .env copilot ...`).
 
-# Run WebAuditSubagent: audit DOM, check 0px radius, capture visual test snapshots
-python run_copilot.py --audit-web
+### B. Launch the Live React Dashboard
+```bash
+# Start the live web server (auto-seeds empty data dir when COPILOT_AUTO_SEED=1)
+copilot serve --host 127.0.0.1 --port 8765
+```
+Open **http://127.0.0.1:8765** in your browser.
+
+### C. Run Isolated Multi-Subagent Demo & WebAudit
+```bash
+# Run the gatekeeper demo in an isolated temporary directory (does not modify COPILOT_DATA_DIR)
+copilot --demo
+
+# Run WebAuditSubagent against COPILOT_FRONTEND_DIST/index.html (or pass an explicit HTML path)
+copilot --audit-web
 ```
 
-### C. Log an Activity or Trigger Daily DAG Sync
-```powershell
+### D. Log an Activity or Trigger Daily DAG Sync
+```bash
 # Log a verified engineering bugfix / code commit into the Lakehouse
-python log_activity.py bugfix --id "EVT-10" --project "personal-ai-copilot" --type "CODE_IMPL" --file "src/personal_copilot/config.py" --issue "Modular refactor" --fix "Built decoupled package structure" --tests 5 --status "RESOLVED"
+copilot-log bugfix --id "EVT-10" --project "personal-ai-copilot" --type "CODE_IMPL" --file "src/personal_copilot/config.py" --issue "Modular refactor" --fix "Built decoupled package structure" --tests 5 --status "RESOLVED"
 
-# Trigger daily automated DAG sync across AI_Engineer
-python log_activity.py sync
+# Trigger daily automated DAG sync across COPILOT_DATA_DIR/documents (and optional COPILOT_GIT_SCAN_ROOT)
+copilot-log sync
 ```
 
-### D. Recall Knowledge & Run Governed SQL
-```powershell
+### E. Recall Knowledge, Run Governed SQL & MCP Server
+```bash
 # Query knowledge from ChromaDB HNSW + BM25 RRF
-python run_copilot.py --recall "Self-Attention QKV"
+copilot --recall "Self-Attention QKV"
 
 # Run governed read-only SQL on engineering_activity_logs
-python run_copilot.py --sql "SELECT event_id, event_date, project_name, status FROM engineering_activity_logs ORDER BY rowid DESC LIMIT 5"
+copilot --sql "SELECT event_id, event_date, project_name, status FROM engineering_activity_logs ORDER BY rowid DESC LIMIT 5"
+
+# Start the JSON-RPC 2.0 MCP server over stdio
+copilot-mcp
 ```

@@ -1,9 +1,4 @@
-"""
-Standard Model Context Protocol (MCP) JSON-RPC 2.0 Server (`src/personal_copilot/server/mcp_server.py`)
-Exposes:
-- Tools: query_engineering_lakehouse, recall_knowledge_rag, record_deployed_engineering_work
-- Resources: lakehouse://engineering_activity_logs, rag://knowledge_vault
-"""
+"""Standard Model Context Protocol (MCP) JSON-RPC 2.0 Server."""
 
 from __future__ import annotations
 
@@ -11,6 +6,7 @@ import json
 import sys
 from typing import Any
 
+from personal_copilot.config import APP_VERSION
 from personal_copilot.lakehouse.activity_store import PersonalStructuredLakehouse
 from personal_copilot.rag.hybrid_engine import PersonalKnowledgeRAG
 
@@ -31,7 +27,7 @@ class PersonalCopilotMCPServer:
                 "id": req_id,
                 "result": {
                     "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "personal-copilot-mcp-db", "version": "2.0.0"},
+                    "serverInfo": {"name": "personal-copilot-mcp-db", "version": APP_VERSION},
                     "capabilities": {"resources": {}, "tools": {}},
                 },
             }
@@ -45,17 +41,31 @@ class PersonalCopilotMCPServer:
                         {
                             "name": "query_engineering_lakehouse",
                             "description": "Execute read-only SQL on engineering_activity_logs",
-                            "inputSchema": {"type": "object", "properties": {"sql": {"type": "string"}}, "required": ["sql"]},
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {"sql": {"type": "string"}},
+                                "required": ["sql"],
+                            },
                         },
                         {
                             "name": "recall_knowledge_rag",
-                            "description": "Search technical knowledge vault using ChromaDB HNSW + BM25 RRF",
-                            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+                            "description": (
+                                "Search technical knowledge vault using ChromaDB HNSW + BM25 RRF"
+                            ),
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {"query": {"type": "string"}},
+                                "required": ["query"],
+                            },
                         },
                         {
                             "name": "record_deployed_engineering_work",
                             "description": "Log verified engineering work to the Lakehouse",
-                            "inputSchema": {"type": "object", "properties": {"event_id": {"type": "string"}}, "required": ["event_id"]},
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {"event_id": {"type": "string"}},
+                                "required": ["event_id"],
+                            },
                         },
                     ]
                 },
@@ -87,9 +97,17 @@ class PersonalCopilotMCPServer:
                 )
                 return {"jsonrpc": "2.0", "id": req_id, "result": res}
 
-            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {tool_name}"}}
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {tool_name}"},
+            }
 
-        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        }
 
 
 def run_stdio_server() -> None:
@@ -110,4 +128,3 @@ def run_stdio_server() -> None:
 
 if __name__ == "__main__":
     run_stdio_server()
-

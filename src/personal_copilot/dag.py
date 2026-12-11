@@ -1,74 +1,76 @@
-"""
-DAG Pipeline
-Extracts:
-1. Git commits and code changes
-2. Verified technical engineering logs into SQLite Lakehouse
-3. Updates ChromaDB
-"""
+"""DAG pipeline for ingesting Markdown documents, optional git commits, and RAPTOR synthesis."""
 
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import subprocess
+from pathlib import Path
 from typing import Any
 
-from personal_copilot.config import AI_ENGINEER_ROOT, DOCUMENTS_DIR, PROJECT_ROOT
+from personal_copilot.config import (
+    PROJECT_ROOT,
+    get_chroma_db_dir,
+    get_documents_dir,
+    get_git_scan_root,
+    get_host,
+    get_lakehouse_db_path,
+    get_port,
+    get_vault_json_path,
+)
 from personal_copilot.lakehouse.activity_store import PersonalStructuredLakehouse
 from personal_copilot.models import KnowledgeChunk
 from personal_copilot.rag.hybrid_engine import PersonalKnowledgeRAG
 
 
-def get_ai_engineer_recent_commits(max_commits: int = 5) -> list[dict[str, str]]:
-    """
-    Scans Git log in AI_Engineer root or subprojects.
-    """
-    commits: list[dict[str, str]] = []
-    if not (AI_ENGINEER_ROOT / ".git").exists():
-        proj_dir = AI_ENGINEER_ROOT / "Project"
-        if proj_dir.exists():
-            for p in proj_dir.iterdir():
-                if p.is_dir() and (p / ".git").exists():
-                    try:
-                        res = subprocess.run(
-                            ["git", "-C", str(p), "log", f"-n{max_commits}", "--pretty=format:%h|%ad|%s", "--date=short"],
-                            capture_output=True,
-                            text=True,
-                            timeout=5,
-                        )
-                        if res.returncode == 0 and res.stdout.strip():
-                            for line in res.stdout.strip().splitlines():
-                                parts = line.split("|", 2)
-                                if len(parts) == 3:
-                                    commits.append({
-                                        "project": p.name,
-                                        "commit": parts[0],
-                                        "date": parts[1],
-                                        "message": parts[2],
-                                    })
-                    except Exception:
-                        pass
-        return commits
+def get_recent_git_commits(
+    max_commits: int = 5,
+    scan_root: Path | None = None,
+) -> list[dict[str, str]]:
+    """Scan recent Git commits from COPILOT_GIT_SCAN_ROOT if explicitly configured."""
+    target_root = scan_root if scan_root is not None else get_git_scan_root()
+    if target_root is None or not target_root.is_dir():
+        return []
 
-    try:
-        res = subprocess.run(
-            ["git", "-C", str(AI_ENGINEER_ROOT), "log", f"-n{max_commits}", "--pretty=format:%h|%ad|%s", "--date=short"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            for line in res.stdout.strip().splitlines():
-                parts = line.split("|", 2)
-                if len(parts) == 3:
-                    commits.append({
-                        "project": "AI_Engineer",
-                        "commit": parts[0],
-                        "date": parts[1],
-                        "message": parts[2],
-                    })
-    except Exception:
-        pass
+    repos = (
+        [target_root]
+        if (target_root / ".git").exists()
+        else sorted(p for p in target_root.iterdir() if p.is_dir() and (p / ".git").exists())
+    )
+
+    commits: list[dict[str, str]] = []
+    for repo in repos:
+        try:
+            res = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "log",
+                    f"-n{max_commits}",
+                    "--pretty=format:%h|%ad|%s",
+                    "--date=short",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                for line in res.stdout.strip().splitlines():
+                    parts = line.split("|", 2)
+                    if len(parts) == 3:
+                        commits.append(
+                            {
+                                "project": repo.name,
+                                "commit": parts[0],
+                                "date": parts[1],
+                                "message": parts[2],
+                            }
+                        )
+        except Exception:
+            pass
     return commits
 
 
@@ -76,12 +78,7 @@ def split_markdown_into_sections(
     content: str,
     max_chunk_chars: int = 3500,
 ) -> list[tuple[str, str]]:
-    """
-    Semantic Markdown Heading-Aware Splitter.
-    - If total content <= max_chunk_chars: returns single unit [("", content)].
-    - If larger: splits along headings (#, ##, ###, ####) without breaking sentence boundaries.
-    - If any single section exceeds max_chunk_chars, splits further by paragraph breaks.
-    """
+    """Split Markdown content along headings when content exceeds max_chunk_chars."""
     if len(content) <= max_chunk_chars:
         return [("", content)]
 
@@ -115,7 +112,7 @@ def split_markdown_into_sections(
 
 
 def _split_by_paragraphs(text: str, max_chunk_chars: int) -> list[tuple[str, str]]:
-    """Splits a large text block by double newlines into chunks <= max_chunk_chars."""
+    """Split a large text block by double newlines into chunks <= max_chunk_chars."""
     paragraphs = text.split("\n\n")
     chunks: list[tuple[str, str]] = []
     current_buf: list[str] = []
@@ -141,19 +138,30 @@ def _split_by_paragraphs(text: str, max_chunk_chars: int) -> list[tuple[str, str
     return chunks
 
 
+def _format_target_file(file_path: Path, docs_dir: Path) -> str:
+    resolved_file = file_path.resolve()
+    try:
+        return resolved_file.relative_to(PROJECT_ROOT.resolve()).as_posix()
+    except ValueError:
+        pass
+    try:
+        return resolved_file.relative_to(docs_dir.resolve().parent).as_posix()
+    except ValueError:
+        return file_path.name
+
+
 def scan_and_ingest_documents(
     rag: PersonalKnowledgeRAG,
     lakehouse: PersonalStructuredLakehouse,
+    documents_dir: Path | None = None,
 ) -> list[str]:
-    """
-    - Automatically detects file size and applies heading-aware section splitting for large files.
-    - Small files (< 3.5 KB) remain 1 chunk; large files (up to 2MB+) are split into semantic section chunks.
-    """
-    if not DOCUMENTS_DIR.exists():
-        DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    """Scan documents directory and ingest Markdown/text files into RAG and Lakehouse."""
+    docs_dir = documents_dir if documents_dir is not None else get_documents_dir()
+    if not docs_dir.exists():
+        docs_dir.mkdir(parents=True, exist_ok=True)
         return []
 
-    doc_files = sorted(list(DOCUMENTS_DIR.rglob("*.md")) + list(DOCUMENTS_DIR.rglob("*.txt")))
+    doc_files = sorted(list(docs_dir.rglob("*.md")) + list(docs_dir.rglob("*.txt")))
     ingested_docs: list[str] = []
 
     for file_path in doc_files:
@@ -163,12 +171,17 @@ def scan_and_ingest_documents(
                 continue
 
             clean_stem = re.sub(r"[^A-Za-z0-9_-]", "_", file_path.stem).upper()
-            has_subfolder = file_path.parent != DOCUMENTS_DIR
-            clean_parent = re.sub(r"[^A-Za-z0-9_-]", "_", file_path.parent.name).upper() if has_subfolder else ""
+            has_subfolder = file_path.parent != docs_dir
+            clean_parent = (
+                re.sub(r"[^A-Za-z0-9_-]", "_", file_path.parent.name).upper()
+                if has_subfolder
+                else ""
+            )
 
-            base_chunk_id = f"DOC-{clean_parent}-{clean_stem}" if has_subfolder else f"DOC-{clean_stem}"
+            base_chunk_id = (
+                f"DOC-{clean_parent}-{clean_stem}" if has_subfolder else f"DOC-{clean_stem}"
+            )
 
-            # Extract document main title
             title = file_path.stem.replace("_", " ").title()
             for line in content.splitlines():
                 stripped = line.strip()
@@ -176,26 +189,31 @@ def scan_and_ingest_documents(
                     title = stripped[2:].strip()
                     break
 
-            # Infer or assign category directly from subfolder name
             if has_subfolder:
                 category = clean_parent
             else:
                 low_text = (title + " " + content).lower()
-                if any(k in low_text for k in ["kafka", "spark", "delta", "sql", "database", "lakehouse"]):
+                if any(
+                    k in low_text
+                    for k in ["kafka", "spark", "delta", "sql", "database", "lakehouse"]
+                ):
                     category = "DATA_ENGINEERING"
-                elif any(k in low_text for k in ["agent", "rag", "mcp", "transformer", "llm", "embedding"]):
+                elif any(
+                    k in low_text
+                    for k in ["agent", "rag", "mcp", "transformer", "llm", "embedding"]
+                ):
                     category = "AGENTIC_AI"
-                elif any(k in low_text for k in ["docker", "gitlab", "ci", "cd", "uv", "ruff", "precommit"]):
+                elif any(
+                    k in low_text
+                    for k in ["docker", "gitlab", "ci", "cd", "uv", "ruff", "precommit"]
+                ):
                     category = "MLOPS_DEVOPS"
                 else:
                     category = "SOFTWARE_ENGINEERING"
 
             cat_node = category
             doc_node = f"{category}_{clean_stem}" if has_subfolder else clean_stem
-
-            # max 3500 chars per chunk ~ 700 tokens
             sections = split_markdown_into_sections(content, max_chunk_chars=3500)
-
             section_chunk_ids: list[str] = []
 
             if len(sections) == 1:
@@ -219,12 +237,15 @@ def scan_and_ingest_documents(
                         entities=[category, clean_stem.lower()],
                     )
                     rag.upsert_knowledge_note(chunk)
-                    # Real conceptual edges: Category defines Document topic
                     rag.add_graph_edge(cat_node, "DEFINES_DOCUMENT", doc_node, chunk_id)
                     section_chunk_ids.append(chunk_id)
             else:
-                # Large document: multi-section chunking
-                rag.add_graph_edge(cat_node, "DEFINES_DOCUMENT", doc_node, f"{clean_stem.lower()}_DOC")
+                rag.add_graph_edge(
+                    cat_node,
+                    "DEFINES_DOCUMENT",
+                    doc_node,
+                    f"{clean_stem.lower()}_DOC",
+                )
                 l1_parent = f"RAPTOR-L1-{category.upper()}"
 
                 for idx, (sec_title, sec_content) in enumerate(sections, start=1):
@@ -233,7 +254,11 @@ def scan_and_ingest_documents(
                     if existing and existing.content == sec_content:
                         continue
 
-                    display_title = f"[{category}] {title} » {sec_title}" if sec_title else f"[{category}] {title} (Section {idx})"
+                    display_title = (
+                        f"[{category}] {title} » {sec_title}"
+                        if sec_title
+                        else f"[{category}] {title} (Section {idx})"
+                    )
                     chunk = KnowledgeChunk(
                         chunk_id=sec_chunk_id,
                         title=display_title,
@@ -254,20 +279,25 @@ def scan_and_ingest_documents(
                     section_chunk_ids.append(sec_chunk_id)
 
             if section_chunk_ids:
-                try:
-                    rel_path = str(file_path.relative_to(PROJECT_ROOT))
-                except Exception:
-                    rel_path = file_path.name
-
-                split_msg = f" (split into {len(sections)} semantic vector sections)" if len(sections) > 1 else ""
+                rel_path = _format_target_file(file_path, docs_dir)
+                split_msg = (
+                    f" (split into {len(sections)} semantic vector sections)"
+                    if len(sections) > 1
+                    else ""
+                )
                 lakehouse.record_verified_activity(
                     event_id=f"EVT-{base_chunk_id}",
                     event_date=datetime.date.today().isoformat(),
                     project_name="personal-ai-copilot",
                     activity_type="DOC_INGESTION",
                     target_file=rel_path,
-                    issue_or_task=f"Auto-ingested documentation note in [{category}]: {title}{split_msg}",
-                    resolution_applied=f"[CodeSubagent -> WebAuditSubagent] Heading-aware chunking into ChromaDB & GraphRAG ({len(sections)} chunk(s))",
+                    issue_or_task=(
+                        f"Auto-ingested documentation note in [{category}]: {title}{split_msg}"
+                    ),
+                    resolution_applied=(
+                        "[CodeSubagent -> WebAuditSubagent] Heading-aware chunking into "
+                        f"ChromaDB & GraphRAG ({len(sections)} chunk(s))"
+                    ),
                     tests_passed=len(section_chunk_ids),
                     status="INGESTED",
                 )
@@ -279,9 +309,7 @@ def scan_and_ingest_documents(
 
 
 def synthesize_raptor_hierarchical_tree(rag: PersonalKnowledgeRAG) -> dict[str, Any]:
-    """
-    100% Automated RAPTOR multi-scale tree synthesis (L0 -> L1 -> L2):
-    """
+    """Synthesize RAPTOR L0 -> L1 -> L2 hierarchical summary nodes."""
     leaves_by_cat: dict[str, list[KnowledgeChunk]] = {}
     for c in rag.chunks:
         if (c.raptor_level or 0) == 0:
@@ -290,30 +318,33 @@ def synthesize_raptor_hierarchical_tree(rag: PersonalKnowledgeRAG) -> dict[str, 
     active_l1_ids: set[str] = set()
     today_iso = datetime.date.today().isoformat()
 
-    # Update or create Level 1 clusters
     for cat, leaves in leaves_by_cat.items():
         clean_cat = re.sub(r"[^A-Za-z0-9_-]", "_", cat).upper()
         l1_id = f"RAPTOR-L1-{clean_cat}"
         active_l1_ids.add(l1_id)
 
-        # Update pointers on all child leaves
         for leaf in leaves:
             leaf.raptor_parent_l1 = l1_id
             leaf.raptor_parent_l2 = "RAPTOR-L2-GLOBAL-ROOT"
 
-        # Check existing L1
-        existing_l1 = next((c for c in rag.chunks if c.chunk_id == l1_id and c.raptor_level == 1), None)
+        existing_l1 = next(
+            (c for c in rag.chunks if c.chunk_id == l1_id and c.raptor_level == 1),
+            None,
+        )
 
         if existing_l1:
             existing_l1.child_count = len(leaves)
-            # Ensure clean title without legacy prefixes
             existing_l1.title = existing_l1.title.replace("[RAPTOR L1 Cluster] ", "").strip()
         else:
-            # Auto-synthesize 1-sentence domain synthesis from leaf titles/concepts
-            topics = [l.title.split("»")[-1].replace(f"[{cat}]", "").strip() for l in leaves[:4]]
+            topics = [
+                leaf.title.split("»")[-1].replace(f"[{cat}]", "").strip() for leaf in leaves[:4]
+            ]
             clean_topics = ", ".join([t for t in topics if t])
             domain_name = cat.replace("_", " ").title()
-            synth_content = f"Comprehensive architectural foundation for {domain_name}, covering {clean_topics}."
+            synth_content = (
+                f"Comprehensive architectural foundation for {domain_name}, "
+                f"covering {clean_topics}."
+            )
 
             clean_title = f"{domain_name} Systems"
             new_l1 = KnowledgeChunk(
@@ -332,15 +363,14 @@ def synthesize_raptor_hierarchical_tree(rag: PersonalKnowledgeRAG) -> dict[str, 
             )
             rag.chunks.append(new_l1)
 
-    # Prune obsolete L1 clusters with 0 leaves
     rag.chunks = [
-        c for c in rag.chunks
-        if not (c.raptor_level == 1 and c.chunk_id not in active_l1_ids)
+        c for c in rag.chunks if not (c.raptor_level == 1 and c.chunk_id not in active_l1_ids)
     ]
 
-    # Update or create Level 2 Global Root
     l2_root = next((c for c in rag.chunks if c.raptor_level == 2), None)
-    active_domains = sorted([c.category.replace("_", " ").title() for c in rag.chunks if c.raptor_level == 1])
+    active_domains = sorted(
+        [c.category.replace("_", " ").title() for c in rag.chunks if c.raptor_level == 1]
+    )
     domain_list_str = ", ".join(active_domains)
     l2_content = f"Unified hierarchical architecture across {domain_list_str}."
 
@@ -371,22 +401,19 @@ def synthesize_raptor_hierarchical_tree(rag: PersonalKnowledgeRAG) -> dict[str, 
     }
 
 
-def run_daily_knowledge_dag() -> dict[str, Any]:
-    """
-    Automated DAG execution task:
-    1. Ingests any newly discovered commits from AI_Engineer into engineering_activity_logs
-    2. Auto-ingests any new documents in data/documents into ChromaDB & GraphRAG
-    3. Re-indexes ChromaDB HNSW
-    4. Re-generates lakehouse_viewer.html
-    """
-    lakehouse = PersonalStructuredLakehouse()
-    rag = PersonalKnowledgeRAG()
+def run_daily_knowledge_dag(data_dir: Path | None = None) -> dict[str, Any]:
+    """Run automated document ingestion, optional git sync, RAPTOR synthesis, and indexing."""
+    docs_dir = get_documents_dir(data_dir)
+    vault_path = get_vault_json_path(data_dir)
+    chroma_dir = get_chroma_db_dir(data_dir)
+    db_path = get_lakehouse_db_path(data_dir)
+    scan_root = get_git_scan_root()
 
-    # 1. Ingest document notes from data/documents/
-    ingested_docs = scan_and_ingest_documents(rag, lakehouse)
+    lakehouse = PersonalStructuredLakehouse(db_path=db_path)
+    rag = PersonalKnowledgeRAG(vault_path=vault_path, chroma_dir=chroma_dir)
 
-    # 2. Ingest git commits
-    commits = get_ai_engineer_recent_commits()
+    ingested_docs = scan_and_ingest_documents(rag, lakehouse, documents_dir=docs_dir)
+    commits = get_recent_git_commits(scan_root=scan_root)
     ingested_events: list[str] = []
 
     for c in commits:
@@ -404,29 +431,24 @@ def run_daily_knowledge_dag() -> dict[str, Any]:
         )
         ingested_events.append(evt_id)
 
-    # Automatically synthesize and balance the RAPTOR hierarchical tree (L0 -> L1 -> L2)
     raptor_stats = synthesize_raptor_hierarchical_tree(rag)
-
-    # Save to vault and re-sync vector store indices
     rag._save_to_disk()
     rag._rebuild_indices()
 
     return {
         "timestamp": datetime.datetime.now().isoformat(),
-        "scan_root": str(AI_ENGINEER_ROOT),
-        "documents_inbox": str(DOCUMENTS_DIR),
+        "scan_root": str(scan_root) if scan_root is not None else "",
+        "documents_inbox": str(docs_dir),
         "newly_ingested_docs": ingested_docs,
         "newly_synced_git_events": ingested_events,
         "raptor_tree_stats": raptor_stats,
         "total_activities": lakehouse.count_activities(),
         "total_knowledge_chunks": len(rag.chunks),
         "total_graph_nodes": rag.graph_store.node_count(),
-        "dashboard_url": "http://localhost:8765",
+        "dashboard_url": f"http://{get_host()}:{get_port()}",
     }
 
 
 if __name__ == "__main__":
     result = run_daily_knowledge_dag()
-    import json
     print(json.dumps(result, indent=2))
-

@@ -7,17 +7,14 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from personal_copilot.config import LAKEHOUSE_DB_PATH
+from personal_copilot.config import get_lakehouse_db_path
 
 
 class PersonalStructuredLakehouse:
-    """
-    Dedicated Engineering & Bugfix Lakehouse storing verified activity records:
-    code implementation, unit testing, reviews, CI/CD, and Git commits.
-    """
+    """Dedicated Engineering & Bugfix Lakehouse storing verified activity records."""
 
-    def __init__(self, db_path: Path = LAKEHOUSE_DB_PATH) -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = db_path if db_path is not None else get_lakehouse_db_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_database()
 
@@ -25,7 +22,8 @@ class PersonalStructuredLakehouse:
         conn = sqlite3.connect(self.db_path)
         try:
             with conn:
-                conn.execute("""
+                conn.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS engineering_activity_logs (
                         event_id TEXT PRIMARY KEY,
                         event_date TEXT NOT NULL,
@@ -37,7 +35,8 @@ class PersonalStructuredLakehouse:
                         tests_passed INTEGER NOT NULL DEFAULT 1,
                         status TEXT NOT NULL
                     )
-                """)
+                    """
+                )
                 conn.execute("DROP TABLE IF EXISTS conversation_sessions")
         finally:
             conn.close()
@@ -95,23 +94,33 @@ class PersonalStructuredLakehouse:
             cur = conn.cursor()
             cur.execute("SELECT COUNT(*) FROM engineering_activity_logs")
             row = cur.fetchone()
-            return row[0] if row else 0
+            return int(row[0]) if row else 0
         finally:
             conn.close()
 
     def execute_governed_sql(self, sql_query: str) -> dict[str, Any]:
-        """
-        Executes read-only governed SQL against engineering_activity_logs.
-        Blocks DDL/DML injection attacks.
-        """
+        """Execute read-only governed SQL against engineering_activity_logs."""
         clean_sql = sql_query.strip()
-        blocked_keywords = ["DROP", "DELETE", "UPDATE", "INSERT", "ALTER", "TRUNCATE", "REPLACE", "CREATE"]
+        blocked_keywords = [
+            "DROP",
+            "DELETE",
+            "UPDATE",
+            "INSERT",
+            "ALTER",
+            "TRUNCATE",
+            "REPLACE",
+            "CREATE",
+        ]
         first_token = clean_sql.split()[0].upper() if clean_sql else ""
 
-        if first_token != "SELECT" or any(re.search(rf"\b{kw}\b", clean_sql, re.IGNORECASE) for kw in blocked_keywords):
+        if first_token != "SELECT" or any(
+            re.search(rf"\b{kw}\b", clean_sql, re.IGNORECASE) for kw in blocked_keywords
+        ):
             return {
                 "isError": True,
-                "error_message": "SecurityViolation: Only SELECT queries are permitted on the Lakehouse.",
+                "error_message": (
+                    "SecurityViolation: Only SELECT queries are permitted on the Lakehouse."
+                ),
                 "sql_attempted": sql_query,
             }
 
@@ -134,11 +143,17 @@ class PersonalStructuredLakehouse:
                 "error_message": f"OperationalError: {ex}",
                 "schema_hint": {
                     "engineering_activity_logs": [
-                        "event_id", "event_date", "project_name", "activity_type",
-                        "target_file", "issue_or_task", "resolution_applied", "tests_passed", "status"
+                        "event_id",
+                        "event_date",
+                        "project_name",
+                        "activity_type",
+                        "target_file",
+                        "issue_or_task",
+                        "resolution_applied",
+                        "tests_passed",
+                        "status",
                     ]
                 },
             }
         finally:
             conn.close()
-
