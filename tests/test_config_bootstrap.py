@@ -75,6 +75,7 @@ def test_non_editable_wheel_default_paths(
     monkeypatch.delenv("COPILOT_SEED_DIR", raising=False)
     monkeypatch.delenv("COPILOT_FRONTEND_DIST", raising=False)
     monkeypatch.setattr(config, "SOURCE_ROOT", None)
+    (tmp_path / "seed").mkdir()
     monkeypatch.chdir(tmp_path)
 
     assert config.get_data_dir() == tmp_path / "data"

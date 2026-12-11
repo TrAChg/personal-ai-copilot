@@ -50,9 +50,6 @@ def get_seed_dir() -> Path:
         return override
     if SOURCE_ROOT is not None and (SOURCE_ROOT / "seed").exists():
         return SOURCE_ROOT / "seed"
-    cwd_seed = Path.cwd() / "seed"
-    if cwd_seed.exists():
-        return cwd_seed
     return PACKAGE_ROOT / "seed"
 
 
