@@ -96,7 +96,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _run_demo() -> None:
-    with tempfile.TemporaryDirectory(prefix="copilot-demo-") as tmp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix="copilot-demo-",
+        ignore_cleanup_errors=True,
+    ) as tmp_dir:
         demo_data_dir = Path(tmp_dir) / "data"
         bootstrap_data_dir(seed=True, data_dir=demo_data_dir)
         orchestrator = MultiAgentCopilotOrchestrator(data_dir=demo_data_dir)

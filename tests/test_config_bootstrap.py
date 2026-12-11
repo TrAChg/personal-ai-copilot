@@ -9,6 +9,7 @@ import socketserver
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -195,6 +196,30 @@ def test_cli_demo_does_not_write_to_copilot_data_dir(
         "SELECT event_id FROM engineering_activity_logs WHERE event_id = 'EVT-DEMO-01'"
     )
     assert check["row_count"] == 0
+
+
+def test_cli_demo_survives_locked_file_during_tempdir_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    demo_tmp_root = tmp_path / "demo_tmp"
+    demo_tmp_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(demo_tmp_root))
+    monkeypatch.delenv("COPILOT_GIT_SCAN_ROOT", raising=False)
+
+    real_unlink = os.unlink
+
+    def locked_unlink(path: str | bytes | os.PathLike[Any], *args: Any, **kwargs: Any) -> None:
+        if Path(os.fsdecode(path)).name == "knowledge_vault.json":
+            raise PermissionError(13, "Simulated Windows file lock", os.fsdecode(path))
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", locked_unlink)
+
+    cli.main(["--demo"])
+    out = capsys.readouterr().out
+    assert "Demo completed with 100% assertions passed!" in out
 
 
 def test_cli_init_subcommand(
