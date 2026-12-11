@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
-from personal_copilot.config import CHROMA_COLLECTION_NAME, CHROMA_DIR
+from personal_copilot.config import CHROMA_COLLECTION_NAME, get_chroma_db_dir
 from personal_copilot.models import KnowledgeChunk
 from personal_copilot.rag.embeddings import compute_normalized_embedding
 
 try:
     import chromadb
+
     HAS_CHROMADB = True
 except Exception:
     chromadb = None
@@ -18,8 +20,12 @@ except Exception:
 
 
 class ChromaVectorStore:
-    def __init__(self, chroma_dir: Path = CHROMA_DIR, collection_name: str = CHROMA_COLLECTION_NAME) -> None:
-        self.chroma_dir = chroma_dir
+    def __init__(
+        self,
+        chroma_dir: Path | None = None,
+        collection_name: str = CHROMA_COLLECTION_NAME,
+    ) -> None:
+        self.chroma_dir = chroma_dir if chroma_dir is not None else get_chroma_db_dir()
         self.collection_name = collection_name
         self.chroma_dir.mkdir(parents=True, exist_ok=True)
         self.client: Any = None
@@ -65,15 +71,13 @@ class ChromaVectorStore:
             for c in chunks
         ]
 
-        try:
+        with contextlib.suppress(Exception):
             self.collection.upsert(
                 ids=ids,
                 embeddings=embeddings,
                 documents=documents,
                 metadatas=metadatas,
             )
-        except Exception:
-            pass
 
     def query(self, query_text: str, n_results: int) -> dict[str, Any]:
         if self.collection is None:
@@ -87,4 +91,3 @@ class ChromaVectorStore:
             return dict(res) if res is not None else {"ids": [[]], "distances": [[]]}
         except Exception:
             return {"ids": [[]], "distances": [[]]}
-

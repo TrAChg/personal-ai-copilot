@@ -38,7 +38,8 @@ class KnowledgeGraphStore:
 
     def traverse(self, start_entity: str, max_hops: int = 2) -> dict[str, Any]:
         if start_entity not in self.adj:
-            return {"error": f"Entity '{start_entity}' not in Graph. Available: {sorted(self.adj.keys())}"}
+            available = sorted(self.adj.keys())
+            return {"error": f"Entity '{start_entity}' not in Graph. Available: {available}"}
 
         visited: set[str] = {start_entity}
         queue: deque[tuple[str, int, list[str]]] = deque([(start_entity, 0, [start_entity])])
@@ -66,4 +67,3 @@ class KnowledgeGraphStore:
 
     def to_dict(self) -> dict[str, list[list[str]]]:
         return {k: [list(edge) for edge in edges] for k, edges in self.adj.items()}
-

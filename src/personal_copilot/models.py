@@ -42,4 +42,3 @@ class GraphEdge:
     relation: str
     target: str
     chunk_id: str = ""
-

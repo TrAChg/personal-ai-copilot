@@ -1,0 +1,68 @@
+[
+  {
+    "event_id": "EVT-SEED-001",
+    "event_date": "2026-01-15",
+    "project_name": "personal-ai-copilot",
+    "activity_type": "CODE_IMPL",
+    "target_file": "src/personal_copilot/rag/hybrid_engine.py",
+    "issue_or_task": "Implement hybrid dense HNSW and sparse BM25 Reciprocal Rank Fusion recall",
+    "resolution_applied": "[CodeSubagent -> TestSubagent -> ReviewSubagent -> GitDeploySubagent] Added dual-index RRF fusion with temporal conflict filtering",
+    "tests_passed": 6,
+    "status": "MERGED_TO_MAIN"
+  },
+  {
+    "event_id": "EVT-SEED-002",
+    "event_date": "2026-01-22",
+    "project_name": "personal-ai-copilot",
+    "activity_type": "CODE_IMPL",
+    "target_file": "src/personal_copilot/rag/graph_store.py",
+    "issue_or_task": "Build bidirectional adjacency store with multi-hop BFS traversal",
+    "resolution_applied": "[CodeSubagent -> TestSubagent -> ReviewSubagent -> GitDeploySubagent] Implemented deduplicated forward/inverse edges and bounded BFS",
+    "tests_passed": 5,
+    "status": "MERGED_TO_MAIN"
+  },
+  {
+    "event_id": "EVT-SEED-003",
+    "event_date": "2026-02-03",
+    "project_name": "personal-ai-copilot",
+    "activity_type": "BUG_FIX",
+    "target_file": "src/personal_copilot/dag.py",
+    "issue_or_task": "Normalize ingested document paths across Windows and POSIX hosts",
+    "resolution_applied": "[CodeSubagent -> TestSubagent -> ReviewSubagent -> GitDeploySubagent] Standardized relative target_file recording with Path.as_posix()",
+    "tests_passed": 4,
+    "status": "RESOLVED"
+  },
+  {
+    "event_id": "EVT-SEED-004",
+    "event_date": "2026-02-14",
+    "project_name": "personal-ai-copilot",
+    "activity_type": "CODE_IMPL",
+    "target_file": "src/personal_copilot/lakehouse/activity_store.py",
+    "issue_or_task": "Add governed read-only SQL query endpoint for engineering activity analytics",
+    "resolution_applied": "[CodeSubagent -> TestSubagent -> ReviewSubagent -> GitDeploySubagent] Implemented SELECT-only query guard with schema hints on operational errors",
+    "tests_passed": 5,
+    "status": "MERGED_TO_MAIN"
+  },
+  {
+    "event_id": "EVT-SEED-005",
+    "event_date": "2026-02-28",
+    "project_name": "personal-ai-copilot",
+    "activity_type": "CI_CD_SETUP",
+    "target_file": "pyproject.toml",
+    "issue_or_task": "Configure Hatchling packaging, console script entry points, and strict static checks",
+    "resolution_applied": "[CodeSubagent -> TestSubagent -> ReviewSubagent -> GitDeploySubagent] Exposed copilot, copilot-log, and copilot-mcp scripts with Ruff and Mypy strict",
+    "tests_passed": 4,
+    "status": "MERGED_TO_MAIN"
+  },
+  {
+    "event_id": "EVT-SEED-006",
+    "event_date": "2026-03-10",
+    "project_name": "personal-ai-copilot",
+    "activity_type": "TEST_RUN",
+    "target_file": "tests/test_config_bootstrap.py",
+    "issue_or_task": "Verify isolated environment-driven bootstrap and demo execution",
+    "resolution_applied": "[CodeSubagent -> TestSubagent -> ReviewSubagent -> GitDeploySubagent] Verified tmp_path data bootstrapping and zero mutation of COPILOT_DATA_DIR in demo mode",
+    "tests_passed": 7,
+    "status": "RESOLVED"
+  }
+]

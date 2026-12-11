@@ -1,16 +1,22 @@
-"""
-Validation Gates
-Gate 1: TestSubagent 
-Gate 2: ReviewSubagent 
-Gate 3: WebAuditSubagent 
-Final: GitDeploySubagent 
-"""
+"""Validation gates: TestSubagent, ReviewSubagent, WebAuditSubagent, and GitDeploySubagent."""
 
 from __future__ import annotations
 
-from typing import Any
+import datetime
+from typing import TYPE_CHECKING, Any
 
 from personal_copilot.agents.web_audit import WebAuditSubagent
+
+if TYPE_CHECKING:
+    from personal_copilot.lakehouse.activity_store import PersonalStructuredLakehouse
+
+__all__ = [
+    "CodeSubagent",
+    "GitDeploySubagent",
+    "ReviewSubagent",
+    "TestSubagent",
+    "WebAuditSubagent",
+]
 
 
 class CodeSubagent:
@@ -26,7 +32,11 @@ class CodeSubagent:
 class TestSubagent:
     """Gate 1: Tests."""
 
-    def evaluate(self, code_payload: dict[str, Any], fail_first_attempt: bool = False) -> dict[str, Any]:
+    def evaluate(
+        self,
+        code_payload: dict[str, Any],
+        fail_first_attempt: bool = False,
+    ) -> dict[str, Any]:
         if fail_first_attempt and not code_payload.get("is_retry", False):
             return {
                 "gate": "Gate 1 (TestSubagent)",
@@ -53,12 +63,18 @@ class ReviewSubagent:
         return {
             "gate": "Gate 2 (ReviewSubagent)",
             "passed": True,
-            "details": "Type check (mypy strict), architecture, and Zero-Legacy dead code elimination verified.",
+            "details": (
+                "Type check (mypy strict), architecture, and Zero-Legacy dead code "
+                "elimination verified."
+            ),
         }
 
 
 class GitDeploySubagent:
     """Final Gate: Merges and logs only if all gates pass."""
+
+    def __init__(self, lakehouse: PersonalStructuredLakehouse | None = None) -> None:
+        self._lakehouse = lakehouse
 
     def deploy_and_log(
         self,
@@ -75,13 +91,16 @@ class GitDeploySubagent:
         if not all_passed:
             return {
                 "status": "REJECTED_BY_GATEKEEPER",
-                "error": "All active gates (Test, Review, WebAudit) must PASS before Git deployment.",
+                "error": (
+                    "All active gates (Test, Review, WebAudit) must PASS before Git deployment."
+                ),
             }
-        import datetime
 
         from personal_copilot.lakehouse.activity_store import PersonalStructuredLakehouse
 
-        lakehouse = PersonalStructuredLakehouse()
+        lakehouse = (
+            self._lakehouse if self._lakehouse is not None else PersonalStructuredLakehouse()
+        )
         subagent_str = "[CodeSubagent -> TestSubagent -> ReviewSubagent"
         if gate3_passed is not None:
             subagent_str += " -> WebAuditSubagent"
@@ -99,4 +118,3 @@ class GitDeploySubagent:
             status="MERGED_TO_MAIN",
         )
         return {"status": "MERGED_TO_MAIN", "lakehouse_result": res}
-

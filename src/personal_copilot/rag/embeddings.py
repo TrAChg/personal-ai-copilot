@@ -48,4 +48,3 @@ def compute_normalized_embedding(text: str, dim: int = EMBEDDING_DIM) -> list[fl
         raw_vec[0] = 1.0
         return raw_vec
     return [x / norm for x in raw_vec]
-
