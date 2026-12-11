@@ -30,77 +30,47 @@ def get_recent_git_commits(
 ) -> list[dict[str, str]]:
     """Scan recent Git commits from COPILOT_GIT_SCAN_ROOT if explicitly configured."""
     target_root = scan_root if scan_root is not None else get_git_scan_root()
-    if target_root is None or not target_root.exists():
+    if target_root is None or not target_root.is_dir():
         return []
 
-    commits: list[dict[str, str]] = []
-    if not (target_root / ".git").exists():
-        proj_dir = target_root / "Project"
-        if proj_dir.exists():
-            for p in proj_dir.iterdir():
-                if p.is_dir() and (p / ".git").exists():
-                    try:
-                        res = subprocess.run(
-                            [
-                                "git",
-                                "-C",
-                                str(p),
-                                "log",
-                                f"-n{max_commits}",
-                                "--pretty=format:%h|%ad|%s",
-                                "--date=short",
-                            ],
-                            capture_output=True,
-                            text=True,
-                            timeout=5,
-                            check=False,
-                        )
-                        if res.returncode == 0 and res.stdout.strip():
-                            for line in res.stdout.strip().splitlines():
-                                parts = line.split("|", 2)
-                                if len(parts) == 3:
-                                    commits.append(
-                                        {
-                                            "project": p.name,
-                                            "commit": parts[0],
-                                            "date": parts[1],
-                                            "message": parts[2],
-                                        }
-                                    )
-                    except Exception:
-                        pass
-        return commits
+    repos = (
+        [target_root]
+        if (target_root / ".git").exists()
+        else sorted(p for p in target_root.iterdir() if p.is_dir() and (p / ".git").exists())
+    )
 
-    try:
-        res = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(target_root),
-                "log",
-                f"-n{max_commits}",
-                "--pretty=format:%h|%ad|%s",
-                "--date=short",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            for line in res.stdout.strip().splitlines():
-                parts = line.split("|", 2)
-                if len(parts) == 3:
-                    commits.append(
-                        {
-                            "project": target_root.name,
-                            "commit": parts[0],
-                            "date": parts[1],
-                            "message": parts[2],
-                        }
-                    )
-    except Exception:
-        pass
+    commits: list[dict[str, str]] = []
+    for repo in repos:
+        try:
+            res = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "log",
+                    f"-n{max_commits}",
+                    "--pretty=format:%h|%ad|%s",
+                    "--date=short",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                for line in res.stdout.strip().splitlines():
+                    parts = line.split("|", 2)
+                    if len(parts) == 3:
+                        commits.append(
+                            {
+                                "project": repo.name,
+                                "commit": parts[0],
+                                "date": parts[1],
+                                "message": parts[2],
+                            }
+                        )
+        except Exception:
+            pass
     return commits
 
 

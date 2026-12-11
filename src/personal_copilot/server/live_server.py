@@ -7,9 +7,12 @@ import http.server
 import json
 import mimetypes
 import socketserver
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from personal_copilot.config import (
     bootstrap_data_dir,
+    get_allowed_origins,
     get_auto_seed,
     get_frontend_dist_dir,
     get_host,
@@ -19,11 +22,64 @@ from personal_copilot.config import (
 from personal_copilot.lakehouse.data_extractor import extract_live_data
 
 
-class LiveDashboardHandler(http.server.SimpleHTTPRequestHandler):
+class LiveDashboardHandler(http.server.BaseHTTPRequestHandler):
+    def _normalized_path(self) -> str:
+        return unquote(urlsplit(self.path).path)
+
     def _send_cors_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Cache-Control")
+        allowed_origins = get_allowed_origins()
+        origin: str | None = self.headers.get("Origin")
+        if "*" in allowed_origins:
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Cache-Control")
+        elif origin and origin in allowed_origins:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Cache-Control")
+        else:
+            self.send_header("Vary", "Origin")
+
+    def _send_empty_status(self, status: int) -> None:
+        self.send_response(status)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _serve_contained_file(
+        self,
+        root_dir: Path,
+        rel_path: str,
+        default_mime: str,
+        cache_control: str | None = None,
+    ) -> None:
+        if "\x00" in rel_path:
+            self._send_empty_status(403)
+            return
+        resolved_root = root_dir.resolve()
+        try:
+            candidate = (resolved_root / rel_path).resolve()
+        except ValueError:
+            self._send_empty_status(403)
+            return
+        if not candidate.is_relative_to(resolved_root):
+            self._send_empty_status(403)
+            return
+        if not candidate.is_file():
+            self._send_empty_status(404)
+            return
+
+        content = candidate.read_bytes()
+        mime = mimetypes.guess_type(str(candidate))[0] or default_mime
+        self.send_response(200)
+        self._send_cors_headers()
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(content)))
+        if cache_control is not None:
+            self.send_header("Cache-Control", cache_control)
+        self.end_headers()
+        self.wfile.write(content)
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
@@ -31,7 +87,9 @@ class LiveDashboardHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        if self.path == "/api/data":
+        req_path = self._normalized_path()
+
+        if req_path == "/api/data":
             data = extract_live_data()
             payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
@@ -43,45 +101,27 @@ class LiveDashboardHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(payload)
             return
 
-        if self.path.startswith("/data/snapshots/"):
-            snapshots_dir = get_snapshots_dir()
-            rel_snap = self.path.removeprefix("/data/snapshots/")
-            snap_file = (snapshots_dir / rel_snap).resolve()
-            if (
-                snap_file.is_relative_to(snapshots_dir.resolve())
-                and snap_file.exists()
-                and snap_file.is_file()
-            ):
-                content = snap_file.read_bytes()
-                mime = mimetypes.guess_type(str(snap_file))[0] or "image/png"
-                self.send_response(200)
-                self._send_cors_headers()
-                self.send_header("Content-Type", mime)
-                self.send_header("Content-Length", str(len(content)))
-                self.end_headers()
-                self.wfile.write(content)
-                return
+        if req_path.startswith("/data/snapshots/"):
+            rel_snap = req_path.removeprefix("/data/snapshots/")
+            self._serve_contained_file(
+                root_dir=get_snapshots_dir(),
+                rel_path=rel_snap,
+                default_mime="image/png",
+            )
+            return
 
         frontend_dist = get_frontend_dist_dir()
-        if self.path.startswith("/assets/") and frontend_dist.exists():
-            asset_file = (frontend_dist / self.path.lstrip("/")).resolve()
-            if (
-                asset_file.is_relative_to(frontend_dist.resolve())
-                and asset_file.exists()
-                and asset_file.is_file()
-            ):
-                content = asset_file.read_bytes()
-                mime = mimetypes.guess_type(str(asset_file))[0] or "application/octet-stream"
-                self.send_response(200)
-                self._send_cors_headers()
-                self.send_header("Content-Type", mime)
-                self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
-                self.end_headers()
-                self.wfile.write(content)
-                return
+        if req_path.startswith("/assets/"):
+            rel_asset = req_path.removeprefix("/assets/")
+            self._serve_contained_file(
+                root_dir=frontend_dist / "assets",
+                rel_path=rel_asset,
+                default_mime="application/octet-stream",
+                cache_control="public, max-age=31536000, immutable",
+            )
+            return
 
-        if self.path == "/" or self.path.startswith("/index"):
+        if req_path == "/" or req_path.startswith("/index"):
             react_index = frontend_dist / "index.html"
             if react_index.exists():
                 encoded = react_index.read_bytes()
@@ -100,10 +140,11 @@ class LiveDashboardHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(encoded)
             return
 
-        super().do_GET()
+        self._send_empty_status(404)
 
     def do_POST(self) -> None:
-        if self.path == "/api/sync":
+        req_path = self._normalized_path()
+        if req_path == "/api/sync":
             from personal_copilot.dag import run_daily_knowledge_dag
 
             res = run_daily_knowledge_dag()
@@ -117,9 +158,7 @@ class LiveDashboardHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(payload)
             return
 
-        self.send_response(404)
-        self._send_cors_headers()
-        self.end_headers()
+        self._send_empty_status(404)
 
 
 def run_live_server(host: str | None = None, port: int | None = None) -> None:

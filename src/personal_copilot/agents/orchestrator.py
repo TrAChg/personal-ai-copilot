@@ -15,6 +15,7 @@ from personal_copilot.agents.gates import (
 from personal_copilot.config import (
     get_chroma_db_dir,
     get_lakehouse_db_path,
+    get_snapshots_dir,
     get_vault_json_path,
 )
 from personal_copilot.lakehouse.activity_store import PersonalStructuredLakehouse
@@ -31,7 +32,7 @@ class MultiAgentCopilotOrchestrator:
         self.coder = CodeSubagent()
         self.tester = TestSubagent()
         self.reviewer = ReviewSubagent()
-        self.web_auditor = WebAuditSubagent()
+        self.web_auditor = WebAuditSubagent(snapshots_dir=get_snapshots_dir(data_dir))
         self.deployer = GitDeploySubagent(lakehouse=self.lakehouse)
 
     def ask(self, query: str) -> dict[str, Any]:

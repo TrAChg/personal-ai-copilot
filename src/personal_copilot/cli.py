@@ -12,6 +12,7 @@ from personal_copilot.agents.orchestrator import MultiAgentCopilotOrchestrator
 from personal_copilot.config import (
     PROJECT_ROOT,
     bootstrap_data_dir,
+    get_frontend_dist_dir,
     get_host,
     get_port,
 )
@@ -44,7 +45,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--audit-web",
         type=str,
         nargs="?",
-        const="frontend/dist/index.html",
+        const="",
+        default=None,
         help="Audit React SPA DOM, styles, and state with WebAuditSubagent",
     )
     parser.add_argument(
@@ -81,13 +83,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument(
         "--host",
         type=str,
-        default=None,
+        default=argparse.SUPPRESS,
         help="Host to bind (default: COPILOT_HOST or 127.0.0.1)",
     )
     p_serve.add_argument(
         "--port",
         type=int,
-        default=None,
+        default=argparse.SUPPRESS,
         help="Port to bind (default: COPILOT_PORT or 8765)",
     )
     return parser
@@ -149,11 +151,16 @@ def main(argv: list[str] | None = None) -> None:
         _run_demo()
         return
 
-    if args.audit_web:
+    if args.audit_web is not None:
         orchestrator = MultiAgentCopilotOrchestrator()
-        target_path = Path(args.audit_web)
-        if not target_path.is_absolute():
-            target_path = PROJECT_ROOT / target_path
+        if args.audit_web:
+            target_path = Path(args.audit_web)
+            if not target_path.is_absolute():
+                target_path = PROJECT_ROOT / target_path
+        else:
+            target_path = get_frontend_dist_dir() / "index.html"
+        audit_host = args.host if args.host is not None else get_host()
+        audit_port = args.port if args.port is not None else get_port()
         audit_res = orchestrator.web_auditor.audit_html_file(
             target_path,
             project_name="personal_copilot",
@@ -172,7 +179,7 @@ def main(argv: list[str] | None = None) -> None:
                 ("m-activities", "Activity Logs metric element"),
             ],
             design_tokens={"border-radius": "border-radius:0", "palette": "#0055A5"},
-            live_server_url=f"http://{get_host()}:{get_port()}",
+            live_server_url=f"http://{audit_host}:{audit_port}",
         )
         print(json.dumps(audit_res, indent=2, ensure_ascii=False))
         return

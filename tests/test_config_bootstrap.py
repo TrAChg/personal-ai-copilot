@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import os
+import socketserver
 import sqlite3
+import subprocess
+import sys
+import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from personal_copilot import cli, config
+from personal_copilot.agents import web_audit
+from personal_copilot.agents.orchestrator import MultiAgentCopilotOrchestrator
 from personal_copilot.dag import get_recent_git_commits, run_daily_knowledge_dag
 from personal_copilot.lakehouse.activity_store import PersonalStructuredLakehouse
+from personal_copilot.server.live_server import LiveDashboardHandler
 
 
 def test_env_driven_path_resolution(
@@ -209,3 +219,273 @@ def test_cli_init_subcommand(
     seeded_payload = json.loads(capsys.readouterr().out)
     assert seeded_payload["seeded_documents"] > 0
     assert seeded_payload["seeded_activities"] >= 5
+
+
+def test_import_config_survives_non_numeric_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = os.environ.copy()
+    env["COPILOT_PORT"] = "not-a-number"
+    src_dir = str(config.PACKAGE_ROOT.parent)
+    existing_py_path = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_py_path}" if existing_py_path else src_dir
+
+    proc = subprocess.run(
+        [sys.executable, "-c", "import personal_copilot.config"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    monkeypatch.setenv("COPILOT_PORT", "not-a-number")
+    with pytest.raises(ValueError):
+        config.get_port()
+
+
+def _init_git_repo(repo_dir: Path, message: str) -> None:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test Author"],
+        cwd=repo_dir,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=repo_dir,
+        check=True,
+        capture_output=True,
+    )
+    (repo_dir / "README.md").write_text(f"# {repo_dir.name}\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", message],
+        cwd=repo_dir,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_get_recent_git_commits_single_and_multi_repo_roots(tmp_path: Path) -> None:
+    single_repo = tmp_path / "solo_repo"
+    _init_git_repo(single_repo, "feat: initial solo commit")
+
+    single_commits = get_recent_git_commits(max_commits=5, scan_root=single_repo)
+    assert len(single_commits) == 1
+    assert single_commits[0]["project"] == "solo_repo"
+    assert single_commits[0]["message"] == "feat: initial solo commit"
+
+    workspace = tmp_path / "workspace"
+    _init_git_repo(workspace / "alpha_repo", "feat: alpha commit")
+    _init_git_repo(workspace / "beta_repo", "fix: beta commit")
+    (workspace / "plain_dir").mkdir(parents=True, exist_ok=True)
+
+    multi_commits = get_recent_git_commits(max_commits=5, scan_root=workspace)
+    assert [c["project"] for c in multi_commits] == ["alpha_repo", "beta_repo"]
+    assert [c["message"] for c in multi_commits] == ["feat: alpha commit", "fix: beta commit"]
+
+    not_a_dir = tmp_path / "file.txt"
+    not_a_dir.write_text("hello", encoding="utf-8")
+    assert get_recent_git_commits(scan_root=not_a_dir) == []
+
+
+def test_live_server_enforces_cors_and_path_containment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    secret_env = tmp_path / ".env"
+    secret_env.write_text("SECRET_TOKEN=do-not-leak\n", encoding="utf-8")
+
+    data_dir = tmp_path / "data"
+    snap_file = data_dir / "snapshots" / "proj" / "my snap.png"
+    snap_file.parent.mkdir(parents=True, exist_ok=True)
+    snap_bytes = b"\x89PNG\r\n\x1a\nfake"
+    snap_file.write_bytes(snap_bytes)
+
+    dist_dir = tmp_path / "dist"
+    asset_file = dist_dir / "assets" / "app.js"
+    asset_file.parent.mkdir(parents=True, exist_ok=True)
+    asset_bytes = b"console.log('ok');"
+    asset_file.write_bytes(asset_bytes)
+    (dist_dir / "index.html").write_text("<html><body>OK</body></html>", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COPILOT_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("COPILOT_FRONTEND_DIST", str(dist_dir))
+    monkeypatch.setenv("COPILOT_ALLOWED_ORIGINS", "http://allowed.local:5173")
+
+    httpd = socketserver.TCPServer(("127.0.0.1", 0), LiveDashboardHandler)
+    port = int(httpd.server_address[1])
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    def request(
+        method: str,
+        path: str,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(method, path, headers=headers or {})
+            resp = conn.getresponse()
+            body = resp.read()
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, resp_headers, body
+        finally:
+            conn.close()
+
+    try:
+        status, headers, _ = request("GET", "/api/data", {"Origin": "http://allowed.local:5173"})
+        assert status == 200
+        assert headers.get("access-control-allow-origin") == "http://allowed.local:5173"
+        assert "Origin" in headers.get("vary", "")
+
+        status, headers, _ = request("GET", "/api/data", {"Origin": "http://evil.example"})
+        assert status == 200
+        assert "access-control-allow-origin" not in headers
+
+        status, headers, _ = request("OPTIONS", "/api/sync", {"Origin": "http://evil.example"})
+        assert status == 204
+        assert "access-control-allow-origin" not in headers
+
+        status, headers, _ = request(
+            "OPTIONS",
+            "/api/sync",
+            {"Origin": "http://allowed.local:5173"},
+        )
+        assert status == 204
+        assert headers.get("access-control-allow-origin") == "http://allowed.local:5173"
+
+        status, _, body = request("GET", "/.env")
+        assert status == 404
+        assert b"SECRET_TOKEN" not in body
+
+        status, _, _ = request("HEAD", "/.env")
+        assert status == 501
+
+        for traversal_path in (
+            "/data/snapshots/../../.env",
+            "/data/snapshots/%2e%2e/%2e%2e/.env",
+            "/assets/../../.env",
+            "/assets/../index.html",
+        ):
+            status, _, body = request("GET", traversal_path)
+            assert status == 403, f"Expected 403 for {traversal_path}, got {status}"
+            assert b"SECRET_TOKEN" not in body
+
+        status, _, body = request("GET", "/data/snapshots/proj/my%20snap.png?v=1")
+        assert status == 200
+        assert body == snap_bytes
+
+        status, _, body = request("GET", "/assets/app.js?v=1")
+        assert status == 200
+        assert body == asset_bytes
+
+        status, _, _ = request("GET", "/data/snapshots/missing.png")
+        assert status == 404
+
+        status, _, _ = request("GET", "/assets/missing.js")
+        assert status == 404
+
+        monkeypatch.setenv("COPILOT_ALLOWED_ORIGINS", "*")
+        status, headers, _ = request("GET", "/api/data", {"Origin": "http://any.example"})
+        assert status == 200
+        assert headers.get("access-control-allow-origin") == "*"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
+def test_cli_serve_host_port_and_audit_web_frontend_dist(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    parser = cli._build_parser()
+
+    top_then_sub = parser.parse_args(["--host", "0.0.0.0", "--port", "9000", "serve"])
+    assert top_then_sub.command == "serve"
+    assert top_then_sub.host == "0.0.0.0"
+    assert top_then_sub.port == 9000
+
+    sub_flags = parser.parse_args(["serve", "--host", "0.0.0.0", "--port", "9000"])
+    assert sub_flags.host == "0.0.0.0"
+    assert sub_flags.port == 9000
+
+    sub_overrides_top = parser.parse_args(
+        ["--host", "1.2.3.4", "--port", "8000", "serve", "--host", "0.0.0.0"]
+    )
+    assert sub_overrides_top.host == "0.0.0.0"
+    assert sub_overrides_top.port == 8000
+
+    default_serve = parser.parse_args(["serve"])
+    assert default_serve.host is None
+    assert default_serve.port is None
+
+    custom_dist = tmp_path / "custom_dist"
+    custom_dist.mkdir(parents=True, exist_ok=True)
+    index_html = custom_dist / "index.html"
+    index_html.write_text(
+        "<html><head><style>body{border-radius:0;color:#0055A5;}</style></head>"
+        '<body><div id="root">'
+        '<div id="graph-box"></div><div id="tb-activities"></div>'
+        '<div id="tb-chunks"></div><div id="m-nodes"></div>'
+        '<div id="m-chunks"></div><div id="m-activities"></div>'
+        "</div></body></html>",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("COPILOT_DATA_DIR", str(tmp_path / "audit_data"))
+    monkeypatch.setenv("COPILOT_FRONTEND_DIST", str(custom_dist))
+    monkeypatch.setattr(web_audit, "_resolve_browser_executable", lambda: None)
+
+    cli.main(["--audit-web"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["passed"] is True
+    assert Path(payload["target_file"]).resolve() == index_html.resolve()
+
+
+def test_orchestrator_web_auditor_isolates_snapshots_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    live_data = tmp_path / "live_data"
+    isolated_data = tmp_path / "isolated_data"
+    sample_html = tmp_path / "sample.html"
+    sample_html.write_text('<html><body><div id="root">Hello</div></body></html>', encoding="utf-8")
+
+    monkeypatch.setenv("COPILOT_DATA_DIR", str(live_data))
+    monkeypatch.setattr(web_audit, "_resolve_browser_executable", lambda: Path("/fake/chromium"))
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        for arg in cmd:
+            if arg.startswith("--screenshot="):
+                out_file = Path(arg.removeprefix("--screenshot="))
+                out_file.write_bytes(b"\x89PNGfake")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(web_audit.subprocess, "run", fake_run)
+
+    orchestrator = MultiAgentCopilotOrchestrator(data_dir=isolated_data)
+    result = orchestrator.execute_engineering_pipeline(
+        task_id="EVT-AUDIT-ISO-01",
+        project_name="isolated-proj",
+        target_file="sample.html",
+        task_spec="Verify isolated snapshot output",
+        simulate_bug_first=False,
+        audit_ui=True,
+        html_path=str(sample_html),
+    )
+
+    audit_res = result["gate_3_audit"]
+    assert audit_res is not None
+    assert audit_res["passed"] is True
+    snapshots = [Path(p) for p in audit_res["visual_snapshots"]]
+    assert len(snapshots) >= 1
+    expected_root = config.get_snapshots_dir(isolated_data).resolve()
+    for snap in snapshots:
+        assert snap.is_file()
+        assert snap.resolve().is_relative_to(expected_root)
+    assert not live_data.exists()

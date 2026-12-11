@@ -35,8 +35,13 @@ def _resolve_browser_executable() -> Path | None:
 class WebAuditSubagent:
     """Project-agnostic gatekeeper & inspector subagent for web interfaces and UI views."""
 
-    def __init__(self, name: str = "WebAuditSubagent") -> None:
+    def __init__(
+        self,
+        name: str = "WebAuditSubagent",
+        snapshots_dir: Path | None = None,
+    ) -> None:
         self.name = name
+        self.snapshots_dir = snapshots_dir
 
     def audit_html_file(
         self,
@@ -224,7 +229,9 @@ class WebAuditSubagent:
         live_server_url: str | None = None,
     ) -> Path | None:
         """Capture a headless browser PNG screenshot into snapshots directory."""
-        snapshots_dir = get_snapshots_dir()
+        snapshots_dir = (
+            self.snapshots_dir if self.snapshots_dir is not None else get_snapshots_dir()
+        )
         folder_name = subfolder or html_path.stem
         target_dir = snapshots_dir / folder_name if folder_name else snapshots_dir
         target_dir.mkdir(parents=True, exist_ok=True)

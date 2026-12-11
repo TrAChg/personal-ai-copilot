@@ -119,23 +119,13 @@ def get_snapshots_dir(data_dir: Path | None = None) -> Path:
 
 
 DATA_DIR = get_data_dir()
-SEED_DIR = get_seed_dir()
 FRONTEND_DIST_DIR = get_frontend_dist_dir()
-GIT_SCAN_ROOT = get_git_scan_root()
 
 DOCUMENTS_DIR = get_documents_dir(DATA_DIR)
-VAULT_JSON_PATH = get_vault_json_path(DATA_DIR)
-VAULT_PATH = VAULT_JSON_PATH
-CHROMA_DB_DIR = get_chroma_db_dir(DATA_DIR)
-CHROMA_DIR = CHROMA_DB_DIR
+VAULT_PATH = get_vault_json_path(DATA_DIR)
+CHROMA_DIR = get_chroma_db_dir(DATA_DIR)
 LAKEHOUSE_DB_PATH = get_lakehouse_db_path(DATA_DIR)
 SNAPSHOTS_DIR = get_snapshots_dir(DATA_DIR)
-
-COPILOT_HOST = get_host()
-COPILOT_PORT = get_port()
-COPILOT_ALLOWED_ORIGINS = get_allowed_origins()
-COPILOT_AUTO_SEED = get_auto_seed()
-COPILOT_BROWSER_BIN = get_browser_bin()
 
 EMBEDDING_DIM = 128
 CHROMA_COLLECTION_NAME = "second_brain_vault_128d"
